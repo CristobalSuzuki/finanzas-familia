@@ -15,7 +15,7 @@
  */
 
 const HOJAS = {
-  Movimientos: ['id', 'fecha', 'descripcion', 'comercio', 'monto', 'tipo', 'categoria', 'medio', 'fuente', 'estado', 'pagado_por', 'traspaso', 'nota', 'ref', 'editado_por', 'editado', 'hora', 'aviso'],
+  Movimientos: ['id', 'fecha', 'descripcion', 'comercio', 'monto', 'tipo', 'categoria', 'medio', 'fuente', 'estado', 'pagado_por', 'traspaso', 'nota', 'ref', 'editado_por', 'editado', 'hora', 'aviso', 'periodo'],
   AvisosSinCalce: ['ref', 'fecha', 'hora', 'comercio', 'monto', 'tipo', 'medio', 'aviso'],
   Categorias: ['categoria', 'grupo', 'tipo', 'ppto_2026', 'ppto_2027'],
   Reglas: ['patron', 'categoria', 'origen'],
@@ -46,6 +46,9 @@ function instalar() {
   });
   const mov = ss.getSheetByName('Movimientos');
   mov.getRange('E:E').setNumberFormat('$ #,##0');
+  const hdrMov = mov.getRange(1, 1, 1, mov.getLastColumn()).getValues()[0];
+  const colP = hdrMov.indexOf('periodo') + 1;
+  if (colP) mov.getRange(1, colP, mov.getMaxRows(), 1).setNumberFormat('@'); // "2026-10" no debe volverse fecha
   ss.setSpreadsheetLocale('es_CL');
   if (!getConfig_('DOLAR')) setConfig_('DOLAR', 950);
 
@@ -91,11 +94,11 @@ const ACCIONES = {
 
   movimientos: req => {
     const anio = String(req.anio || new Date().getFullYear());
-    return leer_('Movimientos').filter(m => String(m.fecha).slice(0, 4) === anio);
+    return leer_('Movimientos').filter(m => String(m.fecha).slice(0, 4) === anio || String(m.periodo || '').slice(0, 4) === anio);
   },
 
   actualizar: (req, usuario) => {
-    const cambios = pick_(req.cambios || {}, ['categoria', 'nota', 'pagado_por', 'traspaso', 'descripcion', 'monto', 'fecha', 'tipo', 'medio']);
+    const cambios = pick_(req.cambios || {}, ['categoria', 'nota', 'pagado_por', 'traspaso', 'descripcion', 'monto', 'fecha', 'tipo', 'medio', 'periodo']);
     if (cambios.categoria) cambios.estado = 'confirmado';
     const mov = actualizarFila_('Movimientos', req.id, cambios, usuario);
     let aplicadas = 0;
@@ -135,6 +138,7 @@ const ACCIONES = {
       estado: 'confirmado',
       pagado_por: m.pagado_por || '',
       traspaso: m.pagado_por ? 'pendiente' : '',
+      periodo: m.periodo || periodoDe_(m.descripcion, m.fecha, m.categoria || clasificar_(m.descripcion)),
       nota: m.nota || '',
       ref: '',
       editado_por: usuario,
@@ -265,6 +269,7 @@ function importarCorreos_() {
     return Object.assign({
       id: 'g' + Utilities.getUuid().slice(0, 10),
       categoria: cat,
+      periodo: periodoDe_(m.descripcion, m.fecha, cat),
       fuente: 'correo',
       estado: cat === 'Por clasificar' ? 'pendiente' : 'auto',
       pagado_por: '',
@@ -458,7 +463,7 @@ function importarCartola_(texto, medio, usuario) {
     const cat = clasificar_(desc);
     filas.push({
       id: 'c' + Utilities.getUuid().slice(0, 10), fecha, descripcion: bonito_(desc), comercio: desc, monto, tipo,
-      categoria: cat, medio, fuente: 'cartola', estado: cat === 'Por clasificar' ? 'pendiente' : 'auto', pagado_por: '', nota: '', ref: '',
+      categoria: cat, periodo: periodoDe_(desc, fecha, cat), medio, fuente: 'cartola', estado: cat === 'Por clasificar' ? 'pendiente' : 'auto', pagado_por: '', nota: '', ref: '',
       editado_por: usuario, editado: new Date(),
     });
   });
@@ -521,6 +526,11 @@ function reclasificarPendientes_() {
       f[h.indexOf('estado')] = cat === 'Por clasificar' ? 'pendiente' : 'auto';
       cambios++;
     }
+    const iP = h.indexOf('periodo');
+    if (iP >= 0 && !f[iP]) {
+      const fe = f[h.indexOf('fecha')];
+      f[iP] = periodoDe_(f[h.indexOf('descripcion')], fe instanceof Date ? fmtFecha_(fe) : String(fe), f[h.indexOf('categoria')]);
+    }
   });
   if (cambios) sh.getRange(2, 1, n, h.length).setValues(datos);
   return cambios;
@@ -530,6 +540,29 @@ function reclasificarPendientes_() {
 function reclasificarTodo() {
   REGLAS_CACHE_ = null;
   Logger.log('Reclasificados: ' + reclasificarPendientes_());
+}
+
+/**
+ * Mes al que corresponde un movimiento (YYYY-MM) cuando no es el de su fecha.
+ * Caso típico: "Transferencia Zuk por Octubre menos gastos" pagada en noviembre → octubre.
+ * Solo aplica a las mesadas; para el resto queda vacío y manda la fecha.
+ */
+function periodoDe_(descripcion, fecha, categoria) {
+  if (!/^Mesada /.test(categoria || '')) return '';
+  const n = norm_(descripcion);
+  const f = String(fecha).slice(0, 10);
+  let anio = Number(f.slice(0, 4)), mesFecha = Number(f.slice(5, 7));
+  const i = MESES_.findIndex(m => new RegExp('\\b' + m + '\\b').test(n));
+  if (i >= 0) {
+    const mes = i + 1;
+    if (mes > mesFecha + 1) anio--; // "por Diciembre" pagado en enero
+    return `${anio}-${String(mes).padStart(2, '0')}`;
+  }
+  if (/menos gastos|transferencia (zuk|fren)/.test(n)) { // sin mes: es el mes anterior
+    mesFecha--; if (!mesFecha) { mesFecha = 12; anio--; }
+    return `${anio}-${String(mesFecha).padStart(2, '0')}`;
+  }
+  return '';
 }
 
 /* ───────────────────────── utilidades ───────────────────────── */
@@ -543,7 +576,10 @@ function leer_(nombre) {
   const hdr = valores.shift();
   return valores.filter(f => f.some(v => v !== '')).map(f => {
     const o = {};
-    hdr.forEach((k, i) => { o[k] = f[i] instanceof Date ? (k === 'fecha' ? fmtFecha_(f[i]) : f[i].toISOString()) : f[i]; });
+    hdr.forEach((k, i) => {
+      const v = f[i];
+      o[k] = v instanceof Date ? (k === 'fecha' ? fmtFecha_(v) : k === 'periodo' ? fmtFecha_(v).slice(0, 7) : v.toISOString()) : v;
+    });
     return o;
   });
 }
