@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F6F3EC" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#151816" media="(prefers-color-scheme: dark)">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Finanzas Familia</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <div class="login-card">
+      <div class="logo" aria-hidden="true"></div>
+      <h1>Finanzas Familia</h1>
+      <p>Gastos, presupuesto y ahorro de la casa, en un solo lugar.</p>
+      <div id="gbtn"></div>
+      <p class="muted small" id="login-msg"></p>
+    </div>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <header class="top">
+      <div class="brand"><span class="logo sm" aria-hidden="true"></span><span>Finanzas Familia</span></div>
+      <div class="period">
+        <button class="icon-btn" data-step="-1" aria-label="Mes anterior">‹</button>
+        <button class="period-label" id="period-label"></button>
+        <button class="icon-btn" data-step="1" aria-label="Mes siguiente">›</button>
+      </div>
+      <div class="who">
+        <span id="sync-state" class="muted small"></span>
+        <button class="icon-btn" id="btn-sync" title="Traer correos del banco ahora" aria-label="Sincronizar">⟳</button>
+        <span id="user" class="avatar" title=""></span>
+      </div>
+    </header>
+
+    <nav class="tabs" id="tabs">
+      <button data-view="resumen" class="on"><i>◐</i><span>Mes</span></button>
+      <button data-view="movimientos"><i>≡</i><span>Movimientos</span><b id="badge" hidden></b></button>
+      <button data-view="anio"><i>▦</i><span>Año</span></button>
+      <button data-view="traspasos"><i>⇄</i><span>Traspasos</span></button>
+      <button data-view="ahorro"><i>◎</i><span>Ahorro</span></button>
+      <button data-view="presupuesto"><i>✎</i><span>Presupuesto</span></button>
+    </nav>
+
+    <main id="view" class="view" tabindex="-1"></main>
+
+    <button class="fab" id="fab" aria-label="Agregar gasto">＋</button>
+  </div>
+
+  <dialog id="sheet" class="sheet"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="config.js"></script>
+  <script src="demo.js"></script>
+  <script src="app.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer onload="window.gsiReady && window.gsiReady()"></script>
+</body>
+</html>
