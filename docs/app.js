@@ -22,7 +22,7 @@
   const hoy = new Date();
 
   const S = {
-    user: null, token: null, cats: [], catMap: {}, movs: [], ahorro: [], config: {},
+    user: null, token: null, cats: [], catMap: {}, movs: [], ahorro: [], fuentes: [], config: {},
     year: hoy.getFullYear(), month: hoy.getMonth(), view: 'resumen',
     f: { q: '', cat: '', estado: '', medio: '', todo: false },
     pptoYear: hoy.getFullYear(),
@@ -50,7 +50,7 @@
     const D = window.DEMO;
     const find = id => D.movimientos.find(m => m.id === id);
     switch (action) {
-      case 'inicio': return { categorias: D.categorias, ahorro: D.ahorro, config: D.config };
+      case 'inicio': return { categorias: D.categorias, ahorro: D.ahorro, fuentes: D.fuentes, config: D.config };
       case 'movimientos': return D.movimientos.filter(m => m.fecha.startsWith(String(p.anio)));
       case 'actualizar': {
         const m = Object.assign(find(p.id), p.cambios);
@@ -67,6 +67,7 @@
       case 'eliminar': D.movimientos.splice(D.movimientos.indexOf(find(p.id)), 1); return {};
       case 'presupuesto': { const c = D.categorias.find(x => x.categoria === p.categoria); c['ppto_' + p.anio] = p.monto; return {}; }
       case 'ahorro': D.ahorro = p.items; return {};
+      case 'fuentes': D.fuentes = D.fuentes.filter(f => f.anio !== String(p.anio)).concat(p.items.map(x => Object.assign({ anio: String(p.anio) }, x))); return {};
       case 'importarCartola': return { importados: 0, omitidos: 0, demo: true };
       case 'sincronizar': return { importados: 0 };
       default: return {};
@@ -133,6 +134,7 @@
       S.cats = ini.categorias.filter(c => c.categoria);
       S.catMap = Object.fromEntries(S.cats.map(c => [c.categoria, c]));
       S.ahorro = ini.ahorro || [];
+      S.fuentes = (ini.fuentes || []).map(f => Object.assign(f, { anio: String(f.anio), recibido: Number(f.recibido) || 0, pendiente: Number(f.pendiente) || 0 }));
       S.config = ini.config || {};
       await cargarAnio(S.year);
       render();
@@ -552,6 +554,8 @@
     const meses = ultimoMes + 1;
     const anuales = S.cats.filter(c => c.tipo === 'anual' || c.tipo === 'ahorro');
     return `
+    ${bloqueMargen(y, porMes)}
+    <div style="height:16px"></div>
     <section class="kpis">
       <div class="card kpi hero"><div class="label">Resultado ${y}</div><div class="value num">${clp(sumT('resultado'))}</div><div class="sub">promedio ${clpK(sumT('resultado') / meses)} / mes</div></div>
       <div class="card kpi"><div class="label">Ingresos</div><div class="value num">${clp(sumT('ingresos'))}</div></div>
@@ -586,7 +590,63 @@
       </table></div>
     </section>`;
   };
-  BIND.anio = v => $$('[data-mes]', v).forEach(th => th.onclick = () => { S.month = Number(th.dataset.mes); go('resumen'); });
+  /**
+   * Fuentes y margen del año (igual al cuadro de la planilla original):
+   * margen = disponible en cuentas + ingresos pendientes − gastos anuales pendientes.
+   */
+  function bloqueMargen(y, porMes) {
+    const fuentes = S.fuentes.filter(f => f.anio === String(y));
+    const recibido = fuentes.reduce((a, f) => a + f.recibido, 0);
+    const pendIng = fuentes.reduce((a, f) => a + f.pendiente, 0);
+    const cuentas = S.ahorro.filter(x => /cuenta/i.test(x.tipo || '') || /disponible/i.test(x.item || ''));
+    const disponible = cuentas.reduce((a, x) => a + (Number(x.monto) || 0), 0);
+    const pendGasto = S.cats.filter(c => c.tipo === 'anual' || c.tipo === 'ahorro').reduce((a, c) => {
+      const hecho = porMes.reduce((s, n) => s + (n[c.categoria] || 0), 0);
+      return a + Math.max(0, ppto(c.categoria, y) - hecho);
+    }, 0);
+    const margen = disponible + pendIng - pendGasto;
+    const fila = (f, i) => `<tr data-f="${i}">
+      <td><input class="edit-num" style="width:100%;min-width:160px;text-align:left" data-k="fuente" value="${esc(f.fuente)}" placeholder="ej. Retiros REDON"></td>
+      <td><input class="edit-num" data-k="recibido" inputmode="numeric" value="${f.recibido.toLocaleString('es-CL')}"></td>
+      <td><input class="edit-num" data-k="pendiente" inputmode="numeric" value="${f.pendiente.toLocaleString('es-CL')}"></td>
+      <td><input class="edit-num" style="width:100%;min-width:120px;text-align:left" data-k="nota" value="${esc(f.nota || '')}" placeholder="nota"></td></tr>`;
+    return `<section class="two" style="grid-template-columns:1.3fr 1fr">
+      <div class="card">
+        <div class="card-head"><div><h2>Fuentes del año ${y}</h2><div class="muted small">Retiros y depósitos que financian el año (REDON, Orwell, devolución SII…). Llegan a Tokugawa; en el P&amp;L mensual se ven como “Aporte Tokugawa”.</div></div></div>
+        <div class="table-wrap"><table id="fu-tab">
+          <thead><tr><th>Fuente</th><th>Recibido</th><th>Pendiente</th><th>Nota</th></tr></thead>
+          <tbody>${fuentes.map(fila).join('')}</tbody>
+          <tbody><tr class="tot"><td>Total</td><td>${clp(recibido)}</td><td>${clp(pendIng)}</td><td></td></tr></tbody>
+        </table></div>
+        <div class="actions" style="margin-top:12px"><button class="btn" id="fu-add">Agregar fuente</button><button class="btn primary" id="fu-save">Guardar</button></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Margen ${y}</h2>${margen < 0 ? '<span class="pill pendiente">⚠ en contra</span>' : '<span class="pill ok">a favor</span>'}</div>
+        <div class="sav"><span>Disponible en cuentas <span class="muted small">(pestaña Ahorro)</span></span><span class="num">${clp(disponible)}</span></div>
+        <div class="sav"><span>+ Ingresos pendientes</span><span class="num">${clp(pendIng)}</span></div>
+        <div class="sav"><span>− Gastos anuales y ahorro pendientes</span><span class="num neg">− ${clp(pendGasto)}</span></div>
+        <div class="sav" style="font-weight:700"><span>= Margen del año</span><span class="num ${margen < 0 ? 'neg' : 'pos'}" style="font-family:var(--serif);font-size:22px">${clp(margen)}</span></div>
+        <p class="muted small" style="margin:8px 0 0">Pendiente = presupuesto anual − lo ya gastado, por cada ítem anual. Los depósitos a plazo no cuentan como disponible.</p>
+      </div>
+    </section>`;
+  }
+
+  BIND.anio = v => {
+    $$('[data-mes]', v).forEach(th => th.onclick = () => { S.month = Number(th.dataset.mes); go('resumen'); });
+    const y = String(S.year);
+    const leer = () => $$('#fu-tab [data-f]', v).map(row => {
+      const o = {};
+      $$('[data-k]', row).forEach(inp => { o[inp.dataset.k] = /recibido|pendiente/.test(inp.dataset.k) ? Number(inp.value.replace(/\D/g, '')) || 0 : inp.value.trim(); });
+      return Object.assign(o, { anio: y });
+    });
+    $$('#fu-tab [data-k="recibido"], #fu-tab [data-k="pendiente"]', v).forEach(inp => inp.oninput = () => { const d = inp.value.replace(/\D/g, ''); inp.value = d ? Number(d).toLocaleString('es-CL') : ''; });
+    $('#fu-add', v).onclick = () => { S.fuentes = S.fuentes.filter(f => f.anio !== y).concat(leer(), { anio: y, fuente: '', recibido: 0, pendiente: 0, nota: '' }); render(); };
+    $('#fu-save', v).onclick = async () => {
+      const items = leer().filter(f => f.fuente);
+      try { await api('fuentes', { anio: y, items }); S.fuentes = S.fuentes.filter(f => f.anio !== y).concat(items); toast('Fuentes guardadas'); render(); }
+      catch (e) { toast(e.message); }
+    };
+  };
 
   /* — Traspasos — */
   VISTAS.traspasos = () => {

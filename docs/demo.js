@@ -62,5 +62,10 @@ window.DEMO = (() => {
     { item: 'APV', tipo: 'APV', institucion: 'AFP / AGF', monto: 12000000, actualizado: hoy.toISOString(), nota: '' },
     { item: 'Disponible cuenta corriente', tipo: 'Cuenta corriente', institucion: 'Banco', monto: 2400000, actualizado: hoy.toISOString(), nota: '' },
   ];
-  return { categorias, movimientos, ahorro, config: { ULTIMA_SINCRONIZACION: hoy.toISOString() } };
+  const fuentes = [
+    { anio: String(anio), fuente: 'Retiros empresa', recibido: 30000000, pendiente: 5000000, nota: '' },
+    { anio: String(anio), fuente: 'Bono anual', recibido: 4000000, pendiente: 0, nota: '' },
+    { anio: String(anio), fuente: 'Devolución impuestos', recibido: 900000, pendiente: 0, nota: '' },
+  ];
+  return { categorias, movimientos, ahorro, fuentes, config: { ULTIMA_SINCRONIZACION: hoy.toISOString() } };
 })();
