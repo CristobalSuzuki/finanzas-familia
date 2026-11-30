@@ -193,7 +193,7 @@ const ACCIONES = {
 
   importarCartola: (req, usuario) => importarCartola_(req.texto || '', req.medio || 'Cta bipersonal', usuario),
 
-  sincronizar: () => importarCorreos(),
+  sincronizar: () => importarCorreos_(), // doPost ya tiene el lock
 
   reglas: () => leer_('Reglas'),
 
@@ -226,6 +226,12 @@ function verificar_(token) {
 
 /** Lee notificaciones nuevas del banco, las clasifica y las agrega. Corre cada hora. */
 function importarCorreos() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return { importados: 0, ocupado: true };
+  try { return importarCorreos_(); } finally { lock.releaseLock(); }
+}
+
+function importarCorreos_() {
   const props = PropertiesService.getScriptProperties();
   const sufijoCuenta = props.getProperty('CUENTA_SUFIJO');
   const cuenta = props.getProperty('CUENTA');
@@ -340,6 +346,8 @@ function enriquecer_(id, aviso) {
  * Ejecutar desde el editor; si se corta por tiempo, vuelve a ejecutarlo y sigue donde quedó.
  */
 function cruzarHistorico() {
+  // si quedó un disparador de continuación, se borra: este run lo reemplaza
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'cruzarHistorico').forEach(t => ScriptApp.deleteTrigger(t));
   const props = PropertiesService.getScriptProperties();
   const cfg = {
     sufijoCuenta: props.getProperty('CUENTA_SUFIJO'), cuenta: props.getProperty('CUENTA'),
@@ -348,18 +356,32 @@ function cruzarHistorico() {
   };
   if (!cfg.sufijoCuenta || !cfg.cuenta) throw new Error('Faltan las propiedades CUENTA y CUENTA_SUFIJO');
   if (getConfig_('CRUCE_INICIO') === 'terminado') { Logger.log('El cruce ya terminó. Borra CRUCE_INICIO en Config para repetirlo.'); return; }
+  // evita pisar cambios de la web o de importarCorreos mientras se reescribe la hoja
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { ScriptApp.newTrigger('cruzarHistorico').timeBased().after(60 * 1000).create(); return; }
   const desde = getConfig_('CRUCE_DESDE') || (new Date().getFullYear() + '/01/01');
   let inicio = Number(getConfig_('CRUCE_INICIO')) || 0;
   const t0 = Date.now();
-  const todos = leer_('Movimientos');
-  const yaRef = new Set(todos.map(m => m.ref).filter(Boolean).concat(leer_('AvisosSinCalce').map(a => a.ref)));
+
+  // la hoja se lee una vez, los cambios se hacen en memoria y se escriben al final
+  const sh = hoja_('Movimientos');
+  const hdr = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+  const n = sh.getLastRow() - 1;
+  const datos = n > 0 ? sh.getRange(2, 1, n, hdr.length).getValues() : [];
+  const c = k => hdr.indexOf(k);
+  const todos = datos.map((f, i) => ({
+    i, id: f[c('id')], ref: f[c('ref')], medio: f[c('medio')], tipo: f[c('tipo')], monto: Number(f[c('monto')]) || 0,
+    fecha: f[c('fecha')] instanceof Date ? fmtFecha_(f[c('fecha')]) : String(f[c('fecha')]).slice(0, 10),
+  }));
+  const yaRef = new Set(todos.map(m => m.ref).filter(Boolean).concat(leer_('AvisosSinCalce').map(x => x.ref)));
   const usados = new Set();
   const sinCalce = [];
   let calzados = 0;
+  let terminado = false;
 
-  while (Date.now() - t0 < 4.5 * 60 * 1000) {
+  while (Date.now() - t0 < 4 * 60 * 1000) {
     const hilos = GmailApp.search(REMITENTES + ' after:' + desde, inicio, 100);
-    if (!hilos.length) { setConfig_('CRUCE_INICIO', 'terminado'); break; }
+    if (!hilos.length) { terminado = true; break; }
     hilos.forEach(h => h.getMessages().forEach(msg => {
       if (yaRef.has(msg.getId())) return;
       const a = parsearCorreo_(msg.getSubject(), msg.getPlainBody(), msg.getDate(), cfg);
@@ -367,15 +389,23 @@ function cruzarHistorico() {
       a.ref = msg.getId();
       const cand = todos.filter(x => !x.ref && x.medio === a.medio);
       const dup = buscarDuplicado_(cand, usados, a.fecha, a.monto, a.tipo);
-      if (dup) { enriquecer_(dup.id, a); dup.ref = a.ref; calzados++; }
-      else sinCalce.push(a);
+      if (dup) {
+        const f = datos[dup.i];
+        f[c('comercio')] = a.comercio; f[c('hora')] = a.hora || ''; f[c('aviso')] = a.aviso || ''; f[c('ref')] = a.ref;
+        f[c('editado_por')] = 'cruce banco'; f[c('editado')] = new Date();
+        dup.ref = a.ref; calzados++;
+      } else sinCalce.push(a);
       yaRef.add(a.ref);
     }));
     inicio += hilos.length;
-    setConfig_('CRUCE_INICIO', inicio);
   }
+  if (calzados) sh.getRange(2, 1, n, hdr.length).setValues(datos);
   if (sinCalce.length) agregarFilas_('AvisosSinCalce', sinCalce);
-  Logger.log(`Calzados: ${calzados} · sin calce: ${sinCalce.length} · avance: ${getConfig_('CRUCE_INICIO')}`);
+  setConfig_('CRUCE_INICIO', terminado ? 'terminado' : inicio);
+  // si falta, se programa a sí mismo en 1 minuto hasta terminar
+  if (!terminado) ScriptApp.newTrigger('cruzarHistorico').timeBased().after(60 * 1000).create();
+  lock.releaseLock();
+  Logger.log(`Calzados: ${calzados} · sin calce: ${sinCalce.length} · avance: ${terminado ? 'terminado' : inicio + ' hilos (sigue solo en 1 min)'}`);
 }
 
 /* ───────────────────────── cartola ───────────────────────── */
