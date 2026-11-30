@@ -13,6 +13,7 @@ window.DEMO = (() => {
     C('Ropa', 'Familia', 'anual', 2000000), C('Regalos y cumpleaños', 'Familia', 'anual', 1500000), C('Vacaciones', 'Familia', 'anual', 5000000),
     C('Arreglos casa', 'Hogar', 'anual', 1000000), C('APV', 'Ahorro e inversión', 'ahorro', 3000000),
     C('Reembolsable trabajo', 'Fuera del P&L', 'fuera', 0), C('Reembolsable personal', 'Fuera del P&L', 'fuera', 0),
+    C('Mesada Zuk', 'Zuk y Fren', 'mensual', 300000), C('Mesada Fren', 'Zuk y Fren', 'mensual', 300000),
     C('Movimiento interno', 'Fuera del P&L', 'fuera', 0), C('Por clasificar', 'Por clasificar', 'fuera', 0),
   ];
   const comercios = [
@@ -52,6 +53,13 @@ window.DEMO = (() => {
     if (mes % 3 === 1) add({ fecha: f(18), descripcion: 'Regalo cumpleaños', monto: 85000, tipo: 'cargo', categoria: 'Regalos y cumpleaños' });
     if (mes === 1) add({ fecha: f(10), descripcion: 'Viaje verano', monto: 3200000, tipo: 'cargo', categoria: 'Vacaciones' });
     add({ fecha: f(16), descripcion: 'Aporte APV', monto: 250000, tipo: 'cargo', categoria: 'APV' });
+    add({ fecha: f(9), descripcion: 'Zapatillas Zuk', monto: 54990, tipo: 'cargo', categoria: 'Mesada Zuk' });
+    add({ fecha: f(21), descripcion: 'Peluquería Zuk', monto: 18990, tipo: 'cargo', categoria: 'Mesada Zuk' });
+    if (mes > 0) {
+      const ant = `${anio}-${String(mes).padStart(2, '0')}`;
+      add({ fecha: f(2), descripcion: `Transferencia Zuk por ${['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][mes - 1]} menos gastos`, monto: 300000 - 54990 - 18990, tipo: 'cargo', categoria: 'Mesada Zuk', periodo: ant });
+      add({ fecha: f(2), descripcion: 'Transferencia Fren por mes anterior', monto: 300000, tipo: 'cargo', categoria: 'Mesada Fren', periodo: ant });
+    }
     if (mes === hoy.getMonth()) {
       add({ fecha: f(Math.max(1, dias - 2)), descripcion: 'Pediatra (pagado desde cuenta personal)', monto: 45000, tipo: 'cargo', categoria: 'Salud', fuente: 'manual', pagado_por: 'Fren', traspaso: 'pendiente', medio: 'Cta personal Fren' });
     }

@@ -147,8 +147,9 @@
   async function cargarAnio(y) {
     if (cargados[y]) return;
     const movs = await api('movimientos', { anio: y });
-    movs.forEach(m => { m.monto = Number(m.monto) || 0; m.fecha = String(m.fecha).slice(0, 10); });
-    S.movs = S.movs.filter(m => !m.fecha.startsWith(String(y))).concat(movs);
+    movs.forEach(m => { m.monto = Number(m.monto) || 0; m.fecha = String(m.fecha).slice(0, 10); m.periodo = String(m.periodo || '').slice(0, 7); });
+    const ids = new Set(movs.map(m => m.id));
+    S.movs = S.movs.filter(m => !ids.has(m.id) && !m.fecha.startsWith(String(y))).concat(movs);
     cargados[y] = true;
   }
 
@@ -157,8 +158,9 @@
   const tipoCat = c => (S.catMap[c] || {}).tipo || 'fuera';
   const grupoCat = c => (S.catMap[c] || {}).grupo || 'Por clasificar';
   const ppto = (c, y) => Number((S.catMap[c] || {})['ppto_' + y]) || 0;
-  const delMes = (y, m) => S.movs.filter(x => x.fecha.startsWith(`${y}-${String(m + 1).padStart(2, '0')}`));
-  const delAnio = y => S.movs.filter(x => x.fecha.startsWith(String(y)));
+  const mesDe = x => (x.periodo || x.fecha).slice(0, 7);
+  const delMes = (y, m) => S.movs.filter(x => mesDe(x) === `${y}-${String(m + 1).padStart(2, '0')}`);
+  const delAnio = y => S.movs.filter(x => mesDe(x).startsWith(String(y)));
 
   /** Neto por categoría: gastos suman cargos y restan abonos; ingresos al revés. */
   function netos(movs) {
@@ -277,6 +279,7 @@
             return filaPpto(c.categoria, n[c.categoria], 0, `año: ${clpK(ytd)} de ${clpK(ppto(c.categoria, S.year))}`);
           }).join('') : '<p class="muted small">Sin gastos anuales este mes.</p>'}
         </div>
+        ${bloqueMesadas(movs)}
         <div class="card">
           <div class="card-head"><h2>Traspasos</h2><button class="btn ghost" data-go="traspasos">Ver</button></div>
           <div class="sav"><span>La familia debe a cuentas personales</span><span class="num">${clp(debe)}</span></div>
@@ -295,6 +298,32 @@
       go(k === 'traspasos' ? 'traspasos' : 'movimientos');
     });
   };
+
+  /**
+   * Mesada mensual de cada uno: presupuesto − gastos personales adelantados con la cuenta familiar
+   * = lo que queda por transferir. La transferencia del mes se reconoce por su descripción.
+   */
+  const esTransferenciaMesada = m => /menos gastos|transferencia|traspaso|^transf|^(extras? )?\w+ por /i.test(m.descripcion || '') || /^TRANSF/.test(m.comercio || '');
+  function bloqueMesadas(movs) {
+    const filas = CFG.PERSONAS.map(p => {
+      const cat = 'Mesada ' + p;
+      if (!S.catMap[cat]) return '';
+      const ms = movs.filter(m => m.categoria === cat);
+      const tr = ms.filter(m => m.tipo === 'cargo' && esTransferenciaMesada(m));
+      const transferido = tr.reduce((a, m) => a + m.monto, 0);
+      const anticipos = ms.filter(m => !tr.includes(m)).reduce((a, m) => a + (m.tipo === 'cargo' ? m.monto : -m.monto), 0);
+      const presu = ppto(cat, S.year);
+      const falta = presu - anticipos - transferido;
+      const estado = transferido ? (Math.abs(falta) < 1000 ? '<span class="pill ok">transferida ✓</span>' : `<span class="pill auto">${falta > 0 ? 'faltan ' + clpK(falta) : 'pasada ' + clpK(-falta)}</span>`)
+        : `<span class="pill pendiente">por transferir ${clp(Math.max(0, falta))}</span>`;
+      return `<div class="group"><div class="group-head"><span>${esc(p)}</span>${estado}</div>
+        <div class="sav"><span>Presupuesto</span><span class="num">${clp(presu)}</span></div>
+        <div class="sav"><button class="btn ghost" style="padding:0" data-goto-cat="${esc(cat)}">− Gastos adelantados (${ms.length - tr.length})</button><span class="num">${clp(anticipos)}</span></div>
+        <div class="sav"><span>− Transferido</span><span class="num">${clp(transferido)}</span></div>
+      </div>`;
+    }).join('');
+    return filas ? `<div class="card"><div class="card-head"><h2>Mesadas de ${MESES[S.month]}</h2></div>${filas}</div>` : '';
+  }
 
   /* — Movimientos — */
   function filtrados() {
@@ -347,7 +376,8 @@
 
   function txRow(m) {
     const est = m.estado === 'confirmado' ? '' : m.estado === 'auto' ? '<span class="pill auto">sugerida</span>' : '<span class="pill pendiente">sin categoría</span>';
-    const pp = m.pagado_por ? `<span class="pill">pagó ${esc(m.pagado_por)}${m.traspaso === 'hecho' ? ' ✓' : ''}</span>` : '';
+    const pp = (m.pagado_por ? `<span class="pill">pagó ${esc(m.pagado_por)}${m.traspaso === 'hecho' ? ' ✓' : ''}</span>` : '') +
+      (m.periodo && m.periodo !== m.fecha.slice(0, 7) ? `<span class="pill">cuenta en ${MES_C[Number(m.periodo.slice(5, 7)) - 1]} ${m.periodo.slice(0, 4)}</span>` : '');
     return `<button class="tx ${m.tipo}" data-id="${esc(m.id)}">
       <span class="d">${esc(m.descripcion)}</span>
       <span class="m num">${m.tipo === 'abono' ? '+' : ''}${clp(m.monto)}</span>
@@ -395,7 +425,10 @@
         <label class="field"><span>Pagado desde cuenta personal de</span><select name="pagado_por"><option value="">— cuenta familiar —</option>${CFG.PERSONAS.map(p => `<option ${p === m.pagado_por ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
         <label class="field"><span>Traspaso</span><select name="traspaso"><option value="">—</option><option value="pendiente" ${m.traspaso === 'pendiente' ? 'selected' : ''}>Pendiente</option><option value="hecho" ${m.traspaso === 'hecho' ? 'selected' : ''}>Hecho</option></select></label>
       </div>
-      <label class="field"><span>Nota</span><input name="nota" value="${esc(m.nota)}" placeholder="ej. regalo cumpleaños Ema"></label>
+      <div class="row2">
+        <label class="field"><span>Nota</span><input name="nota" value="${esc(m.nota)}" placeholder="ej. regalo cumpleaños Ema"></label>
+        <label class="field"><span>Corresponde al mes</span><input type="month" name="periodo" value="${esc(m.periodo || m.fecha.slice(0, 7))}"></label>
+      </div>
       <div class="actions">
         ${m.fuente === 'manual' ? '<button class="btn ghost" type="button" id="ed-del">Eliminar</button>' : ''}
         <span style="flex:1"></span>
@@ -414,7 +447,8 @@
     };
     sheet.onclose = async () => {
       if (sheet.returnValue !== 'ok') return;
-      const cambios = { categoria: form.categoria.value, nota: form.nota.value, pagado_por: form.pagado_por.value, traspaso: form.traspaso.value };
+      const per = form.periodo.value && form.periodo.value !== m.fecha.slice(0, 7) ? form.periodo.value : '';
+      const cambios = { categoria: form.categoria.value, nota: form.nota.value, pagado_por: form.pagado_por.value, traspaso: form.traspaso.value, periodo: per };
       const recordar = form.recordar.checked && cambios.categoria !== 'Por clasificar';
       const antes = Object.assign({}, m);
       Object.assign(m, cambios, { estado: 'confirmado' });
