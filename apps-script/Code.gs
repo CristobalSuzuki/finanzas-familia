@@ -20,6 +20,7 @@ const HOJAS = {
   Categorias: ['categoria', 'grupo', 'tipo', 'ppto_2026', 'ppto_2027'],
   Reglas: ['patron', 'categoria', 'origen'],
   Ahorro: ['item', 'tipo', 'institucion', 'monto', 'actualizado', 'nota'],
+  Fuentes: ['anio', 'fuente', 'recibido', 'pendiente', 'nota'],
   Config: ['clave', 'valor'],
 };
 
@@ -84,6 +85,7 @@ const ACCIONES = {
   inicio: () => ({
     categorias: leer_('Categorias'),
     ahorro: leer_('Ahorro'),
+    fuentes: leer_('Fuentes'),
     config: Object.fromEntries(leer_('Config').map(r => [r.clave, r.valor])),
   }),
 
@@ -173,6 +175,20 @@ const ACCIONES = {
     const filas = (req.items || []).map(x => HOJAS.Ahorro.map(k => k === 'actualizado' ? (x[k] || new Date()) : (x[k] ?? '')));
     if (filas.length) sh.getRange(2, 1, filas.length, HOJAS.Ahorro.length).setValues(filas);
     return { guardados: filas.length };
+  },
+
+  /** Reemplaza las fuentes de ingreso de un año (REDON, Orwell, SII…). */
+  fuentes: req => {
+    const anio = String(req.anio);
+    const otras = leer_('Fuentes').filter(f => String(f.anio) !== anio);
+    const nuevas = (req.items || []).filter(x => x.fuente).map(x => ({
+      anio, fuente: x.fuente, recibido: Math.round(Number(x.recibido) || 0), pendiente: Math.round(Number(x.pendiente) || 0), nota: x.nota || '',
+    }));
+    const sh = hoja_('Fuentes');
+    if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).clearContent();
+    const todas = otras.concat(nuevas);
+    if (todas.length) agregarFilas_('Fuentes', todas);
+    return { guardadas: nuevas.length };
   },
 
   importarCartola: (req, usuario) => importarCartola_(req.texto || '', req.medio || 'Cta bipersonal', usuario),
