@@ -22,13 +22,13 @@ const votar = `<div class="angosto">
 <div class="campo"><label for="org">Tu correo</label><input type="text" inputmode="email" id="org" autocapitalize="none" autocomplete="email"></div>
 <p class="error" role="alert"></p><div class="accion"><button class="principal">Crear link</button></div>
 <div id="listo" hidden><p class="sub">Este es el link para votar:</p><pre></pre><div class="accion"><button type="button" class="principal" id="compartir">Compartir</button></div></div></form>
-<form id="votar" novalidate hidden><h1>Elige al mejor compañero de REDON</h1><p class="sub">Tienes dos votos: uno para tu mesa y otro para todo REDON. Se envían desde tu correo <strong class="dom"></strong>. Desde un correo personal no valen, y no puedes votar por ti.</p>
+<form id="votar" novalidate hidden><h1>Elige al mejor compañero de REDON</h1><p class="sub">Tienes dos votos: uno para tu mesa y otro para todo REDON. Se envían desde tu correo, idealmente el de la empresa. Escribe un solo nombre en cada voto. No puedes votar por ti.</p>
 <div class="campo"><label for="yo">Tu nombre y apellido</label><input type="text" id="yo" maxlength="60" autocomplete="name" autocapitalize="words"></div>
 ${mesas('mesa', '¿A qué mesa perteneces?')}
 ${voto('a', 'Mejor compañero de tu mesa', '')}
 ${voto('b', 'Mejor compañero de REDON', mesas('mesab', '¿De qué mesa es?'))}
 <p class="error" role="alert"></p><div class="accion"><button class="principal">Revisar y enviar</button></div></form>
-<section id="envio" hidden><h1 tabindex="-1">Falta enviarlo</h1><p class="sub">Se abrirá tu correo con el voto escrito. Revisa que salga desde tu cuenta <strong class="dom"></strong> y toca Enviar. Sin ese paso, tu voto no cuenta.</p>
+<section id="envio" hidden><h1 tabindex="-1">Falta enviarlo</h1><p class="sub">Se abrirá tu correo con el voto escrito. Toca Enviar: sin ese paso, tu voto no cuenta. Si usas tu correo personal, también vale.</p>
 <pre></pre><div class="accion"><a class="principal" id="gmail" hidden>Enviar con Gmail</a><a class="principal" id="correo">Enviar con mi correo</a></div>
 <p class="nota" style="margin-top:28px">Vale el primer correo de cada persona. Los votos llegan al correo de quien organiza, que podría verlos. ¿No se abre? Copia el texto de arriba y envíalo a <span id="para"></span> con el asunto VOTO26.</p>
 <div class="accion"><button type="button" class="enlace">Corregir mi voto</button></div></section></div>
@@ -42,8 +42,7 @@ pr.onsubmit=function(ev){ev.preventDefault();var o=$('#org').value.trim(),ok=COR
 $('#compartir').onclick=function(){var u=$('#listo pre').textContent,b=this,m='🗳️ ELECCIONES REDON 2026\\nVota por el mejor compañero de tu mesa y de todo REDON:';
  if(navigator.share)navigator.share({text:m,url:u}).catch(function(){});else navigator.clipboard.writeText(m+'\\n'+u).then(function(){b.textContent='Copiado'})};
 var t=function(id){return $('#'+id).value.replace(/\\s+/g,' ').trim()},r=function(n){var x=$('input[name='+n+']:checked');return x?x.value:''};
-$('#para').textContent=para;document.querySelectorAll('.dom').forEach(function(x){x.textContent='@'+para.split('@')[1]});
-var plano=function(s){return s.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()};f.oninput=function(){e.textContent=''};
+$('#para').textContent=para;var plano=function(s){return s.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()};f.oninput=function(){e.textContent=''};
 f.onsubmit=function(ev){ev.preventDefault();
  var mal=function(m,x){e.textContent=m;if(x)$(x).focus()};
  if(t('yo').length<3)return mal('Escribe tu nombre y apellido.','#yo');
