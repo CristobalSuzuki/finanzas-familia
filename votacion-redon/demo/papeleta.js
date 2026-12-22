@@ -17,11 +17,11 @@ const pagina = (enVisor, cuerpo) => `${cabeza}<style>nav a{display:flex;align-it
 const mesas = (n, t) => `<fieldset class="campo"><legend>${t}</legend><div class="mesas">${['Iansa', 'Kunstmann', 'Gato', 'Orwell'].map(m => `<label><input type="radio" name="${n}" value="${m}"><span>Mesa ${m}</span></label>`).join('')}</div></fieldset>`;
 const voto = (n, t, extra) => `<section class="papeleta"><header><h2>${t}</h2></header><div class="campo"><label for="${n}">Nombre y apellido</label><input type="text" id="${n}" maxlength="60" autocomplete="off" autocapitalize="words"></div>${extra}<div class="campo"><label for="${n}-m">¿Por qué votas por esta persona?</label><textarea id="${n}-m" maxlength="400"></textarea><p class="nota">Se publicará con los resultados, sin tu nombre.</p></div></section>`;
 const votar = `<div class="angosto">
+<section id="falta" hidden><h1>A este link le falta una parte</h1><p class="sub">Para votar, abre el link nuevo que mandaron al WhatsApp de REDON. Es más largo que este.</p><div class="accion"><button type="button" class="enlace">Soy quien organiza la votación</button></div></section>
 <form id="preparar" novalidate hidden><h1>Prepara el link para el equipo</h1><p class="sub">Escribe el correo de la empresa donde quieres recibir los votos. Queda solo dentro del link que compartas.</p>
 <div class="campo"><label for="org">Tu correo</label><input type="text" inputmode="email" id="org" autocapitalize="none" autocomplete="email"></div>
 <p class="error" role="alert"></p><div class="accion"><button class="principal">Crear link</button></div>
-<div id="listo" hidden><p class="sub">Este es el link para votar:</p><pre></pre><div class="accion"><button type="button" class="principal" id="compartir">Compartir</button></div></div>
-<p class="nota" style="margin-top:28px">¿Venías a votar? Al link le falta una parte. Ábrelo de nuevo desde el mensaje que te enviaron.</p></form>
+<div id="listo" hidden><p class="sub">Este es el link para votar:</p><pre></pre><div class="accion"><button type="button" class="principal" id="compartir">Compartir</button></div></div></form>
 <form id="votar" novalidate hidden><h1>Elige al mejor compañero de REDON</h1><p class="sub">Tienes dos votos: uno para tu mesa y otro para todo REDON. Se envían desde tu correo <strong class="dom"></strong>. Desde un correo personal no valen, y no puedes votar por ti.</p>
 <div class="campo"><label for="yo">Tu nombre y apellido</label><input type="text" id="yo" maxlength="60" autocomplete="name" autocapitalize="words"></div>
 ${mesas('mesa', '¿A qué mesa perteneces?')}
@@ -36,7 +36,8 @@ ${voto('b', 'Mejor compañero de REDON', mesas('mesab', '¿De qué mesa es?'))}
 var $=function(s){return document.querySelector(s)},CORREO=/^[a-z0-9._+-]+@[a-z0-9-]+(\\.[a-z0-9-]+)+$/i;
 var para=decodeURIComponent(location.hash.slice(1)),hay=CORREO.test(para),f=$('#votar'),e=$('#votar .error'),pr=$('#preparar');
 onhashchange=function(){location.reload()};
-f.hidden=!hay;pr.hidden=hay;
+f.hidden=!hay;$('#falta').hidden=hay;
+$('#falta button').onclick=function(){$('#falta').hidden=true;pr.hidden=false;$('#org').focus()};
 pr.onsubmit=function(ev){ev.preventDefault();var o=$('#org').value.trim(),ok=CORREO.test(o);$('#preparar .error').textContent=ok?'':'Escribe un correo válido.';$('#listo').hidden=!ok;if(ok)$('#listo pre').textContent=location.href.split('#')[0]+'#'+o};
 $('#compartir').onclick=function(){var u=$('#listo pre').textContent,b=this,m='🗳️ ELECCIONES REDON 2026\\nVota por el mejor compañero de tu mesa y de todo REDON:';
  if(navigator.share)navigator.share({text:m,url:u}).catch(function(){});else navigator.clipboard.writeText(m+'\\n'+u).then(function(){b.textContent='Copiado'})};
