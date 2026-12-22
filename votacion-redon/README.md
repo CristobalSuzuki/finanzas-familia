@@ -24,4 +24,4 @@ node demo/construir.js && node demo/pruebas.js
 ```
 
 ## Versión sin servidor (GitHub Pages + correo)
-`node demo/papeleta.js ../docs/elecciones26` genera la papeleta y el visor en espera. La papeleta arma el correo VOTO26 y cada persona lo envía. Al cerrar, `node demo/visor.js votos.json ../docs/elecciones26/resultados/index.html` publica los ganadores.
+`node demo/papeleta.js <repo elecciones26>` genera la papeleta y el visor en espera. La papeleta arma el correo VOTO26 y cada persona lo envía. Al cerrar, `node demo/visor.js votos.json <repo elecciones26>/resultados/index.html` publica los ganadores.
