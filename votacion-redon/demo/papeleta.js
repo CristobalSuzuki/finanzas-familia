@@ -22,7 +22,8 @@ const votar = `<div class="angosto">
 <p class="error" role="alert"></p><div class="accion"><button class="principal">Crear link</button></div>
 <div id="listo" hidden><p class="sub">Este es el link para votar:</p><pre></pre><div class="accion"><button type="button" class="principal" id="compartir">Compartir</button></div></div>
 <p class="nota" style="margin-top:28px">¿Venías a votar? Al link le falta una parte. Ábrelo de nuevo desde el mensaje que te enviaron.</p></form>
-<form id="votar" novalidate hidden><h1>Elige al mejor compañero de REDON</h1><p class="sub">Tienes dos votos: uno para tu mesa y otro para todo REDON. Se envían desde tu correo de la empresa.</p>
+<form id="votar" novalidate hidden><h1>Elige al mejor compañero de REDON</h1><p class="sub">Tienes dos votos: uno para tu mesa y otro para todo REDON. Se envían desde tu correo <strong class="dom"></strong>. Desde un correo personal no valen, y no puedes votar por ti.</p>
+<div class="campo"><label for="yo">Tu nombre y apellido</label><input type="text" id="yo" maxlength="60" autocomplete="name" autocapitalize="words"></div>
 ${mesas('mesa', '¿A qué mesa perteneces?')}
 ${voto('a', 'Mejor compañero de tu mesa', '')}
 ${voto('b', 'Mejor compañero de REDON', mesas('mesab', '¿De qué mesa es?'))}
@@ -40,16 +41,20 @@ pr.onsubmit=function(ev){ev.preventDefault();var o=$('#org').value.trim(),ok=COR
 $('#compartir').onclick=function(){var u=$('#listo pre').textContent,b=this,m='🗳️ ELECCIONES REDON 2026\\nVota por el mejor compañero de tu mesa y de todo REDON:';
  if(navigator.share)navigator.share({text:m,url:u}).catch(function(){});else navigator.clipboard.writeText(m+'\\n'+u).then(function(){b.textContent='Copiado'})};
 var t=function(id){return $('#'+id).value.replace(/\\s+/g,' ').trim()},r=function(n){var x=$('input[name='+n+']:checked');return x?x.value:''};
-$('#para').textContent=para;$('.dom').textContent='@'+para.split('@')[1];f.oninput=function(){e.textContent=''};
+$('#para').textContent=para;document.querySelectorAll('.dom').forEach(function(x){x.textContent='@'+para.split('@')[1]});
+var plano=function(s){return s.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()};f.oninput=function(){e.textContent=''};
 f.onsubmit=function(ev){ev.preventDefault();
  var mal=function(m,x){e.textContent=m;if(x)$(x).focus()};
+ if(t('yo').length<3)return mal('Escribe tu nombre y apellido.','#yo');
  if(!r('mesa'))return mal('Elige tu mesa.');
  if(t('a').length<3)return mal('Escribe el nombre y apellido de tu voto por mesa.','#a');
+ if(plano(t('a'))===plano(t('yo')))return mal('No puedes votar por ti en tu mesa.','#a');
  if(t('a-m').length<15)return mal('Cuéntanos por qué votas en tu mesa (mínimo 15 caracteres).','#a-m');
  if(t('b').length<3)return mal('Escribe el nombre y apellido de tu voto general.','#b');
+ if(plano(t('b'))===plano(t('yo')))return mal('No puedes votar por ti en el voto general.','#b');
  if(!r('mesab'))return mal('Elige de qué mesa es tu voto general.');
  if(t('b-m').length<15)return mal('Cuéntanos por qué es tu voto general (mínimo 15 caracteres).','#b-m');
- var txt='Mi mesa: '+r('mesa')+'\\nMejor de mi mesa: '+t('a')+'\\nPor qué: '+t('a-m')+'\\n\\nMejor de todo REDON: '+t('b')+' (Mesa '+r('mesab')+')\\nPor qué: '+t('b-m');
+ var txt='Mi nombre: '+t('yo')+'\\nMi mesa: '+r('mesa')+'\\nMejor de mi mesa: '+t('a')+'\\nPor qué: '+t('a-m')+'\\n\\nMejor de todo REDON: '+t('b')+' (Mesa '+r('mesab')+')\\nPor qué: '+t('b-m');
  var q='subject=VOTO26&body='+encodeURIComponent(txt.replace(/\\n/g,'\\r\\n'));
  $('#envio pre').textContent=txt;$('#correo').href='mailto:'+para+'?'+q;
  $('#gmail').href='googlegmail:///co?to='+para+'&'+q;$('#gmail').hidden=!/iPhone|iPad/.test(navigator.userAgent);
@@ -57,7 +62,7 @@ f.onsubmit=function(ev){ev.preventDefault();
  f.hidden=true;$('#envio').hidden=false;scrollTo(0,0);$('#envio h1').focus({preventScroll:true})};
 $('#envio button').onclick=function(){$('#envio').hidden=true;f.hidden=false;scrollTo(0,0)};
 </script>`;
-const espera = `<p class="estado"><i></i>Votación abierta</p><h1>Resultados</h1><p class="sub">Aquí se publican los ganadores y los motivos cuando cierre la votación.</p><div class="accion"><a class="principal ir" href="../">Ir a votar</a></div>`;
+const espera = `<p class="estado"><i></i>Votación abierta</p><h1>Todavía no hay resultados</h1><p class="sub">La votación sigue abierta. Cuando cierre, aquí aparecerán los ganadores de cada mesa, el mejor compañero de REDON y los motivos.</p>`;
 fs.mkdirSync(path.join(salida, 'resultados'), { recursive: true });
 fs.writeFileSync(path.join(salida, 'index.html'), pagina(false, votar));
 fs.writeFileSync(path.join(salida, 'resultados/index.html'), pagina(true, espera));
