@@ -1,0 +1,536 @@
+/**
+ * ELECCIONES REDON. Pega este archivo completo en https://script.new y luego:
+ * Implementar > Nueva implementación > Aplicación web
+ *   Ejecutar como: Yo      Acceso: cualquier usuario de REDON
+ *
+ * El correo lo entrega Google, no el navegador. El voto es secreto: se guarda quién ya
+ * votó (x:) separado de los votos (v:), que no tienen autor, fecha ni orden de llegada.
+ */
+var MESAS = ['Iansa', 'Kunstmann', 'Gato', 'Orwell'];
+var ETAPAS = ['Inscripción', 'Abierta', 'Cerrada'];
+var GENERAL = 'General', MOTIVO_MIN = 15, MOTIVO_MAX = 400;
+
+function doGet() {
+  return HtmlService.createHtmlOutput(PAGINA).setTitle('Elecciones REDON')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function obtenerSesion() { return responder_(function (yo) { return sesion_(yo); }); }
+
+function registrar(d) {
+  return responder_(function (yo) {
+    return conBloqueo_(function () {
+      var b = base_(), p = validar_(d), previa = b.personas[yo];
+      if (b.estado === 'Cerrada') throw new Error('La votación ya cerró.');
+      if (previa && b.voto(yo, 'mesa') && previa.mesa !== p.mesa) throw new Error('Ya votaste en tu mesa, así que no puedes cambiarla.');
+      var nuevo = {};
+      nuevo['p:' + yo] = JSON.stringify({ nombre: p.nombre, mesa: p.mesa, dentro: true });
+      guardar_(nuevo);
+      return sesion_(yo);
+    });
+  });
+}
+
+/** d: { votacion: 'mesa' | 'general', candidato: correo, motivo: texto } */
+function votar(d) {
+  return responder_(function (yo) {
+    return conBloqueo_(function () {
+      d = d || {};
+      var b = base_(), p = b.personas[yo], urna = d.votacion;
+      if (b.estado === 'Inscripción') throw new Error('La votación todavía no abre.');
+      if (b.estado !== 'Abierta') throw new Error('La votación ya cerró.');
+      if (urna !== 'mesa' && urna !== 'general') throw new Error('Votación desconocida.');
+      if (!p || !p.dentro) throw new Error('Primero tienes que registrarte.');
+      if (b.voto(yo, urna)) throw new Error('Ya emitiste este voto.');
+      var id = texto_(d.candidato).toLowerCase();
+      var c = Object.prototype.hasOwnProperty.call(b.personas, id) ? b.personas[id] : null;
+      if (!c) throw new Error('Elige a un compañero de la lista.');
+      if (id === yo) throw new Error('No puedes votar por ti.');
+      if (urna === 'mesa' && c.mesa !== p.mesa) throw new Error('Esa persona no es de tu mesa.');
+      var motivo = texto_(d.motivo);
+      if (motivo.length < MOTIVO_MIN) throw new Error('Cuéntanos por qué votas por esta persona (mínimo ' + MOTIVO_MIN + ' caracteres).');
+      if (motivo.length > MOTIVO_MAX) throw new Error('El motivo puede tener hasta ' + MOTIVO_MAX + ' caracteres.');
+      var nuevo = {};
+      nuevo['x:' + urna + ':' + yo] = '1';
+      nuevo['v:' + Utilities.getUuid()] = JSON.stringify({ votacion: urna === 'mesa' ? p.mesa : GENERAL, id: id, motivo: motivo });
+      guardar_(nuevo);
+      return sesion_(yo);
+    });
+  });
+}
+
+function obtenerResultados() {
+  return responder_(function () {
+    var cache = CacheService.getScriptCache(), g = cache.get('resultados');
+    if (g) return JSON.parse(g);
+    var r = resultados_();
+    try { cache.put('resultados', JSON.stringify(r), 10); } catch (e) { /* sobre 100 KB: sin caché */ }
+    return r;
+  });
+}
+
+/** Solo para quien publicó la aplicación. */
+function organizar(d) {
+  return responder_(function (yo) {
+    if (yo !== dueno_()) throw new Error('Solo puede organizar quien publicó la votación.');
+    return conBloqueo_(function () {
+      d = d || {};
+      var b = base_(), props = PropertiesService.getScriptProperties(), nuevo = {};
+      if (d.accion === 'estado' && ETAPAS.indexOf(d.valor) >= 0) guardar_({ 'c:estado': d.valor });
+      if (d.accion === 'en_vivo') guardar_({ 'c:vivo': d.valor === 'Sí' ? 'Sí' : 'No' });
+      if (d.accion === 'agregar') {
+        var p = validar_(d), correo = texto_(d.correo).toLowerCase();
+        if (!/^[^\s@:]+@[^\s@:]+\.[^\s@:]+$/.test(correo)) throw new Error('Escribe un correo válido.');
+        if (b.personas[correo]) throw new Error('Ese correo ya está en la lista.');
+        nuevo['p:' + correo] = JSON.stringify({ nombre: p.nombre, mesa: p.mesa, dentro: false });
+        guardar_(nuevo);
+      }
+      if (d.accion === 'quitar') {
+        var id = texto_(d.id);
+        if (b.voto(id, 'mesa') || b.voto(id, 'general') || b.votos.some(function (v) { return v.id === id; })) throw new Error('No se puede quitar: ya votó o ya recibió votos.');
+        props.deleteProperty('p:' + id); borrarCache_();
+      }
+      if (d.accion === 'borrar_votos') {
+        Object.keys(props.getProperties()).forEach(function (k) { if (/^[vx]:/.test(k)) props.deleteProperty(k); });
+        borrarCache_();
+      }
+      b = base_();
+      return { estado: b.estado, enVivo: b.vivo, mesas: MESAS, etapas: ETAPAS, personas: lista_(b).map(function (p) {
+        p.dentro = b.personas[p.id].dentro;
+        p.votos = (b.voto(p.id, 'mesa') ? 1 : 0) + (b.voto(p.id, 'general') ? 1 : 0);
+        return p;
+      }) };
+    });
+  });
+}
+
+function base_() {
+  var todo = PropertiesService.getScriptProperties().getProperties();
+  var b = { estado: todo['c:estado'] || ETAPAS[0], vivo: todo['c:vivo'] || 'No', personas: {}, votos: [],
+    voto: function (id, urna) { return !!todo['x:' + urna + ':' + id]; } };
+  // Ordenar por id aleatorio borra cualquier rastro del orden de llegada.
+  Object.keys(todo).sort().forEach(function (k) {
+    if (k.indexOf('p:') === 0) b.personas[k.slice(2)] = JSON.parse(todo[k]);
+    if (k.indexOf('v:') === 0) b.votos.push(JSON.parse(todo[k]));
+  });
+  return b;
+}
+
+function lista_(b) {
+  return Object.keys(b.personas).map(function (id) { return { id: id, nombre: b.personas[id].nombre, mesa: b.personas[id].mesa }; })
+    .sort(function (x, y) { return x.nombre.localeCompare(y.nombre, 'es'); });
+}
+
+function sesion_(yo) {
+  var b = base_(), p = b.personas[yo], dentro = !!(p && p.dentro);
+  return { correo: yo, nombre: p ? p.nombre : '', mesa: p ? p.mesa : '', registrado: dentro, organiza: yo === dueno_(),
+    votoMesa: b.voto(yo, 'mesa'), votoGeneral: b.voto(yo, 'general'), estado: b.estado, mesas: MESAS,
+    motivoMin: MOTIVO_MIN, motivoMax: MOTIVO_MAX, personas: dentro ? lista_(b) : [] };
+}
+
+function resultados_() {
+  var b = base_(), todas = lista_(b);
+  var visibles = b.estado === 'Cerrada' || (b.estado === 'Abierta' && b.vivo === 'Sí');
+  function contar(votacion, electores, urna) {
+    var por = {};
+    if (visibles) b.votos.forEach(function (v) {
+      if (v.votacion !== votacion) return;
+      var p = b.personas[v.id] || { nombre: v.id, mesa: '' };
+      var c = por[v.id] || (por[v.id] = { nombre: p.nombre, mesa: p.mesa, votos: 0, motivos: [] });
+      c.votos++; c.motivos.push(v.motivo);
+    });
+    return { nombre: votacion, electores: electores.length,
+      emitidos: electores.filter(function (p) { return b.voto(p.id, urna); }).length,
+      candidatos: Object.keys(por).map(function (k) { return por[k]; }).sort(function (x, y) { return y.votos - x.votos || x.nombre.localeCompare(y.nombre, 'es'); }) };
+  }
+  return { estado: b.estado, visibles: visibles, general: contar(GENERAL, todas, 'general'),
+    mesas: MESAS.map(function (m) { return contar(m, todas.filter(function (p) { return p.mesa === m; }), 'mesa'); }) };
+}
+
+function validar_(d) {
+  var nombre = texto_(d && d.nombre), mesa = d && d.mesa;
+  if (nombre.length < 3 || nombre.length > 60) throw new Error('Escribe el nombre y apellido.');
+  if (MESAS.indexOf(mesa) < 0) throw new Error('Elige la mesa.');
+  return { nombre: nombre, mesa: mesa };
+}
+function guardar_(o) { PropertiesService.getScriptProperties().setProperties(o); borrarCache_(); }
+function borrarCache_() { CacheService.getScriptCache().remove('resultados'); }
+function texto_(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
+function dueno_() { return Session.getEffectiveUser().getEmail().toLowerCase(); }
+function conBloqueo_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('Hay muchas personas votando. Intenta de nuevo en unos segundos.');
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+function responder_(fn) {
+  try {
+    var yo = texto_(Session.getActiveUser().getEmail()).toLowerCase();
+    if (!yo) throw new Error('No pudimos leer tu correo. Entra con tu cuenta de Google de REDON.');
+    return { ok: true, datos: fn(yo) };
+  } catch (e) { return { ok: false, error: e.message }; }
+}
+
+var PAGINA = `<!DOCTYPE html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elecciones REDON</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Sora:wght@600;700;800&display=swap">
+<style>
+:root{--azul:#414FFF;--azul-osc:#3A46CE;--tinta:#25293A;--tinta-2:#565C74;--claro:#E7EBFF;--medio:#8D9BFF;--gris:#F4F5F9;--linea:#D5D9E8;--error:#B3261E;
+--titulo:'Sora','Plus Jakarta Sans',Arial,sans-serif;--texto:'Plus Jakarta Sans',Arial,sans-serif}
+*{box-sizing:border-box;margin:0}
+body{font:500 16px/1.5 var(--texto);color:var(--tinta);background:var(--gris);-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--medio);outline-offset:2px}
+[hidden]{display:none!important}
+.ancho{max-width:1120px;margin:0 auto;padding:0 24px}
+.angosto{max-width:680px;margin:0 auto}
+h1,h2,h3{font-family:var(--titulo);line-height:1.12;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(30px,5vw,46px);font-weight:800}
+h2{font-size:24px;font-weight:700}
+.sub{color:var(--tinta-2);margin-top:10px;max-width:60ch}
+
+.demo{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 24px;background:var(--claro);font-size:14px}
+.demo button{border:1px solid var(--azul);background:none;border-radius:4px;padding:3px 10px}
+.demo button[aria-pressed=true]{background:var(--azul);color:#fff}
+
+header{background:var(--tinta);color:#fff;border-top:4px solid var(--azul)}
+header .ancho{display:flex;align-items:center;gap:24px;min-height:68px}
+header svg{width:118px;height:auto;display:block}
+nav{margin-left:auto;display:flex;align-self:stretch;gap:4px}
+nav button{background:none;border:0;border-bottom:4px solid transparent;border-top:4px solid transparent;color:#C9CEE3;padding:0 14px;font-weight:600;min-height:68px}
+nav button[aria-current=page]{color:#fff;border-bottom-color:var(--azul)}
+main.ancho{padding-top:48px;padding-bottom:80px}
+
+.campo{margin-top:28px;border:0;padding:0;min-width:0}
+.campo>label,.campo>legend{font-weight:700;display:block;margin-bottom:8px;padding:0}
+input[type=text],textarea{width:100%;background:#fff;border:1.5px solid #8A90A8;border-radius:6px;padding:12px 14px}
+textarea{min-height:104px;resize:vertical;display:block}
+input[type=text]:focus,textarea:focus{border-color:var(--azul);outline:2px solid var(--azul);outline-offset:0}
+.mesas{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.mesas label{position:relative;cursor:pointer}
+.mesas input{position:absolute;opacity:0;inset:0}
+.mesas span{display:block;background:#fff;border:1.5px solid #8A90A8;border-radius:6px;padding:18px 16px;font:700 18px var(--titulo)}
+.mesas input:checked+span{background:var(--azul);border-color:var(--azul);color:#fff}
+.mesas input:focus-visible+span{outline:3px solid var(--medio);outline-offset:2px}
+.principal{background:var(--azul);color:#fff;border:0;border-radius:6px;padding:14px 24px;font-weight:700;min-height:50px}
+.principal:hover{background:var(--azul-osc)}
+.principal:disabled{opacity:.6;cursor:wait}
+.enlace{background:none;border:0;padding:4px 0;color:var(--azul-osc);font-weight:600;text-decoration:underline;text-underline-offset:3px}
+.error{color:var(--error);font-weight:600;margin-top:12px}
+.error:empty{display:none}
+.accion{margin-top:20px;display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}
+.nota{font-size:14px;color:var(--tinta-2)}
+
+/* Papeleta: se marca con una raya vertical sobre la línea, como el voto en papel */
+.papeleta{background:#fff;border:1.5px solid var(--tinta);margin-top:32px;padding:28px}
+.papeleta header{all:unset;display:block;border-bottom:1.5px solid var(--tinta);padding-bottom:18px}
+.papeleta header p{color:var(--tinta-2);margin-top:6px}
+.papeleta fieldset{border:0;padding:0;min-width:0}
+.opcion{display:flex;align-items:center;gap:18px;min-height:52px;border-bottom:1px solid var(--linea);cursor:pointer;position:relative}
+.opcion input{position:absolute;opacity:0;width:1px;height:1px}
+.raya{position:relative;flex:none;width:44px;height:36px}
+.raya:before{content:'';position:absolute;left:0;right:0;top:17px;height:2px;background:var(--tinta)}
+.raya:after{content:'';position:absolute;left:21px;top:2px;width:4px;height:32px;border-radius:2px;background:var(--azul);transform:rotate(7deg) scaleY(0);transform-origin:top;transition:transform .18s ease-out}
+.opcion input:checked+.raya:after{transform:rotate(7deg) scaleY(1)}
+.opcion:has(input:checked) b{color:var(--azul-osc)}
+.opcion:has(input:focus-visible){outline:3px solid var(--medio);outline-offset:2px}
+.opcion:hover{background:var(--gris)}
+.opcion b{font-weight:600;overflow-wrap:anywhere}
+.opcion small{margin-left:auto;color:var(--tinta-2);font-size:14px;padding-right:8px;white-space:nowrap}
+.buscar{margin:18px 0 6px}
+.lista{max-height:380px;overflow:auto}
+.pie{display:flex;justify-content:space-between;gap:16px;margin-top:6px}
+.emitido{background:var(--claro);border-color:var(--azul)}
+.emitido p{margin-top:6px}
+
+/* Visor */
+.estado{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:15px;margin-bottom:14px}
+.estado i{width:10px;height:10px;border-radius:50%;background:var(--azul)}
+.estado.cerrada i{border-radius:0;background:var(--tinta)}
+.cabeza{display:flex;flex-wrap:wrap;gap:24px;align-items:end;justify-content:space-between}
+.general{background:var(--tinta);color:#fff;margin-top:32px;padding:clamp(24px,4vw,44px)}
+.titulo-carrera{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:baseline;justify-content:space-between}
+.titulo-carrera span{font-size:15px;color:var(--tinta-2);font-variant-numeric:tabular-nums}
+.general .titulo-carrera span{color:#C9CEE3}
+.punteros{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(16px,4vw,48px);margin:28px 0 20px}
+.puntero{background:none;border:0;padding:0;text-align:left;color:#fff;display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start}
+.puntero .barra{width:100%;height:16px;margin-top:14px}
+.puntero .pct{font:800 clamp(40px,8vw,92px)/1 var(--titulo);letter-spacing:-.04em;display:block}
+.puntero .nom{font:700 clamp(18px,2.6vw,28px)/1.2 var(--titulo);display:block;margin-top:12px;overflow-wrap:anywhere}
+.puntero .det{color:#C9CEE3;display:block;margin-top:4px}
+.electo{display:inline-block;background:var(--azul);color:#fff;font:700 13px/1 var(--texto);padding:6px 8px;border-radius:3px;margin-top:10px}
+.carreras{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:24px}
+.carrera{background:#fff;padding:28px;border-top:4px solid var(--tinta)}
+.fila{display:block;width:100%;background:none;border:0;text-align:left;padding:12px 0 0}
+.fila .l{display:flex;gap:12px;align-items:baseline}
+.fila .l b{font-weight:700;overflow-wrap:anywhere}
+.fila .l span{margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
+.fila .l strong{font-family:var(--titulo)}
+.fila .l em{font-style:normal;font-size:14px;color:var(--tinta-2);margin-left:8px}
+.general .fila{color:#fff}.general .fila em{color:#C9CEE3}
+.barra{display:block;height:12px;margin-top:6px;border-left:2px solid var(--tinta)}
+.general .barra{border-color:#fff}
+.barra i{display:block;height:100%;background:var(--medio);border-radius:0 4px 4px 0;transition:width .7s cubic-bezier(.2,.7,.2,1)}
+.barra.gana i{background:var(--azul)}
+.fila:hover b,.puntero:hover .nom{text-decoration:underline;text-underline-offset:4px}
+.vacio{color:var(--tinta-2);padding-top:14px}.general .vacio{color:#C9CEE3}
+.particip{margin-top:18px}
+.particip strong{margin-right:8px;font:800 44px/1 var(--titulo);letter-spacing:-.03em}
+dialog{margin:auto;border:0;padding:32px;width:min(600px,calc(100vw - 32px));max-height:80vh;border-top:8px solid var(--azul);color:var(--tinta)}
+dialog::backdrop{background:rgba(37,41,58,.7)}
+dialog h2:focus{outline:0}
+dialog li{list-style:none;padding:14px 0;border-bottom:1px solid var(--linea);overflow-wrap:anywhere}
+dialog ul{padding:0;margin:12px 0 20px}
+.segundo{background:#fff;border:1.5px solid var(--tinta);border-radius:6px;padding:10px 16px;font-weight:700;min-height:46px}
+.etapas{display:grid;grid-template-columns:repeat(3,1fr);margin-top:16px}
+.etapas button{background:#fff;border:1.5px solid var(--tinta);margin-left:-1.5px;min-height:54px;font-weight:700;padding:4px}
+.etapas button:first-child{margin-left:0}.etapas [aria-pressed=true]{background:var(--azul);color:#fff}
+.bloque{margin-top:40px}.persona{padding:14px 0;border-bottom:1px solid var(--linea)}.persona p{overflow-wrap:anywhere}.persona .enlace{font-size:14px;padding:8px 0}
+@media(max-width:720px){
+ .ancho{padding:0 16px}header .ancho{gap:12px}header svg{width:78px}nav{gap:0}nav button{padding:0 8px;font-size:15px}
+ main.ancho{padding-top:32px}.carreras{grid-template-columns:minmax(0,1fr)}.papeleta,.carrera{padding:20px 16px}.opcion{gap:12px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><div class="ancho">
+<svg viewBox="578 492 764 96" role="img" aria-label="REDON" fill="currentColor"><path d="M 744.300781 494.699219 L 803.496094 494.699219 L 803.496094 508.785156 L 759.425781 508.785156 L 759.425781 531.921875 L 797.03125 531.921875 L 797.03125 546.136719 L 759.425781 546.136719 L 759.425781 570.953125 L 803.496094 570.953125 L 803.496094 585.171875 L 744.300781 585.171875 Z M 744.300781 494.699219"/><path d="M 930.972656 570.953125 C 950.617188 570.953125 963.027344 558.675781 963.027344 540.0625 C 963.027344 521.582031 950.617188 509.304688 930.972656 509.304688 L 917.921875 509.304688 L 917.921875 570.953125 Z M 902.800781 494.699219 L 930.972656 494.699219 C 958.503906 494.699219 978.664062 513.183594 978.664062 540.0625 C 978.664062 567.074219 958.503906 585.171875 930.972656 585.171875 L 902.800781 585.171875 Z M 902.800781 494.699219"/><path d="M 1122.300781 571.988281 C 1139.359375 571.988281 1152.929688 557.640625 1152.929688 539.9375 C 1152.929688 522.230469 1139.359375 508.011719 1122.300781 508.011719 C 1105.238281 508.011719 1091.671875 522.230469 1091.671875 539.9375 C 1091.671875 557.640625 1105.238281 571.988281 1122.300781 571.988281 M 1076.03125 539.9375 C 1076.03125 514.214844 1096.710938 493.277344 1122.300781 493.277344 C 1147.890625 493.277344 1168.570312 514.085938 1168.570312 539.9375 C 1168.570312 565.785156 1147.890625 586.722656 1122.300781 586.722656 C 1096.710938 586.722656 1076.03125 565.785156 1076.03125 539.9375"/><path d="M 1265.929688 494.699219 L 1281.179688 494.699219 L 1326.160156 559.96875 L 1326.160156 494.699219 L 1341.148438 494.699219 L 1341.148438 585.171875 L 1325.898438 585.171875 L 1280.921875 520.9375 L 1280.921875 585.171875 L 1265.929688 585.171875 Z M 1265.929688 494.699219"/><path d="M 599.765625 548.320312 C 588.390625 543.539062 582.203125 532.941406 582.203125 521.308594 C 582.203125 505.152344 594.601562 494.699219 614.117188 494.699219 L 646.9375 494.699219 L 646.9375 585.171875 L 631.816406 585.171875 L 631.816406 508.53125 L 613.851562 508.53125 C 603.511719 508.53125 596.929688 514.023438 596.929688 522.214844 C 596.929688 531.390625 603.511719 536.554688 613.851562 536.554688 L 622.964844 536.554688 L 622.964844 550.519531 L 615.523438 550.519531 L 596.417969 585.171875 L 578.851562 585.171875 Z M 599.765625 548.320312"/></svg>
+<nav><button id="nav-votar" type="button">Votar</button><button id="nav-resultados" type="button">Resultados</button><button id="nav-organizar" type="button" hidden>Organizar</button></nav>
+</div></header>
+<main class="ancho">
+<div id="votar" class="angosto" aria-live="polite"><p>Cargando…</p></div>
+<div id="resultados" hidden><p>Cargando…</p></div>
+<div id="organizar" class="angosto" hidden><p>Cargando…</p></div>
+</main>
+<dialog id="motivos" aria-labelledby="motivos-t"></dialog>
+<script>
+var $ = function (s, r) { return (r || document).querySelector(s); };
+var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); };
+var plano = function (s) { return s.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase(); };
+var sesion = null, vista = 'votar', ultimo = '', datosRes = null, reloj = null, org = null;
+
+function api(fn, arg) {
+  return new Promise(function (si, no) {
+    google.script.run
+      .withSuccessHandler(function (r) { r && r.ok ? si(r.datos) : no(new Error(r ? r.error : 'Sin respuesta.')); })
+      .withFailureHandler(function () { no(new Error('No hubo conexión. Intenta de nuevo.')); })[fn](arg);
+  });
+}
+
+function iniciar() {
+  return api('obtenerSesion').then(function (s) {
+    var cambio = !sesion || sesion.estado !== s.estado || sesion.registrado !== s.registrado;
+    sesion = s; $('#nav-organizar').hidden = !s.organiza;
+    if (cambio) pintarVotar();
+  }).catch(function (e) {
+    if (sesion) return;
+    $('#votar').innerHTML = '<h1>No pudimos abrir la votación</h1><p class="sub">' + esc(e.message) + '</p><div class="accion"><button class="principal" type="button">Reintentar</button></div>';
+    $('#votar button').onclick = iniciar;
+  });
+}
+
+function ver(v) {
+  vista = v;
+  ['votar', 'resultados', 'organizar'].forEach(function (x) {
+    $('#' + x).hidden = x !== v;
+    if (x === v) $('#nav-' + x).setAttribute('aria-current', 'page'); else $('#nav-' + x).removeAttribute('aria-current');
+  });
+  refrescar(); clearInterval(reloj);
+  reloj = setInterval(function () { if (!document.hidden) refrescar(); }, 15000);
+}
+function refrescar() {
+  if (vista === 'resultados') return cargarResultados();
+  if (vista === 'organizar') return hacer({});
+  // Con el registro a medio llenar no se consulta, para no borrar lo escrito.
+  if (!sesion || (sesion.registrado && !editando)) return iniciar();
+}
+var editando = false;
+['votar', 'resultados', 'organizar'].forEach(function (x) { $('#nav-' + x).onclick = function () { ver(x); }; });
+
+// ---------- Votar ----------
+
+function pintarVotar() {
+  editando = false;
+  var s = sesion, c = $('#votar');
+  if (s.estado === 'Cerrada') {
+    c.innerHTML = '<h1>La votación cerró</h1><p class="sub">Ya puedes ver quiénes ganaron en cada mesa y en todo REDON.</p><div class="accion"><button class="principal" type="button">Ver resultados</button></div>';
+    $('button', c).onclick = function () { ver('resultados'); };
+    return;
+  }
+  if (!s.registrado) return pintarRegistro();
+  var abierta = s.estado === 'Abierta';
+  c.innerHTML = '<h1>' + (abierta ? 'Tus votos, ' : 'Todo listo, ') + esc(s.nombre.split(' ')[0]) + '</h1>' +
+    '<p class="sub">' + (abierta ? 'Tienes dos: uno para tu mesa y otro para todo REDON. Tu voto es secreto.' : 'Ya estás en Mesa ' + esc(s.mesa) + '. Deja esta página abierta: tus papeletas aparecen solas cuando abra la votación.') + '</p>' +
+    '<p class="nota" style="margin-top:12px">' + esc(s.correo) + ', Mesa ' + esc(s.mesa) + (s.votoMesa ? '' : ' <button class="enlace" type="button">Corregir mis datos</button>') + '</p>' +
+    (abierta ? '<section class="papeleta" id="p-mesa"></section><section class="papeleta" id="p-general"></section>' : '');
+  var b = $('.enlace', c); if (b) b.onclick = pintarRegistro;
+  if (abierta) { pintarPapeleta('mesa'); pintarPapeleta('general'); }
+}
+
+function pintarRegistro() {
+  editando = true;
+  var s = sesion, c = $('#votar');
+  c.innerHTML = '<h1>Elige al mejor compañero de REDON</h1><p class="sub">Regístrate con tu mesa para votar. Entraste como <strong>' + esc(s.correo) + '</strong>.</p>' +
+    '<form novalidate><div class="campo"><label for="nombre">Nombre y apellido</label><input type="text" id="nombre" autocomplete="name" maxlength="60" value="' + esc(s.nombre) + '"></div>' +
+    '<fieldset class="campo"><legend>¿A qué mesa perteneces?</legend><div class="mesas">' + s.mesas.map(function (m) {
+      return '<label><input type="radio" name="mesa" value="' + esc(m) + '"' + (m === s.mesa ? ' checked' : '') + '><span>Mesa ' + esc(m) + '</span></label>';
+    }).join('') + '</div></fieldset><p class="error" role="alert"></p><div class="accion"><button class="principal">' + (s.registrado ? 'Guardar cambios' : 'Registrarme') + '</button></div></form>';
+  var f = $('form', c);
+  f.onsubmit = function (ev) {
+    ev.preventDefault();
+    var m = $('input[name=mesa]:checked', f);
+    enviar(f, 'registrar', { nombre: $('#nombre').value, mesa: m ? m.value : '' }, function (r) { sesion = r; pintarVotar(); scrollTo(0, 0); });
+  };
+}
+
+function enviar(f, fn, datos, listo) {
+  var b = $('.principal', f), e = $('.error', f), t = b.textContent;
+  e.textContent = ''; b.disabled = true; b.textContent = 'Enviando…';
+  api(fn, datos).then(listo).catch(function (x) { e.textContent = x.message; b.disabled = false; b.textContent = t; });
+}
+
+function pintarPapeleta(tipo) {
+  var s = sesion, c = $('#p-' + tipo), esMesa = tipo === 'mesa';
+  var titulo = esMesa ? 'Mejor compañero de Mesa ' + esc(s.mesa) : 'Mejor compañero de REDON';
+  if (esMesa ? s.votoMesa : s.votoGeneral) {
+    c.classList.add('emitido');
+    c.innerHTML = '<h2>' + titulo + '</h2><p>Voto emitido. ¡Gracias!</p>';
+    return;
+  }
+  var lista = s.personas.filter(function (p) { return p.id !== s.correo && (!esMesa || p.mesa === s.mesa); });
+  c.innerHTML = '<header><h2>' + titulo + '</h2><p>' + (esMesa ? 'Marca a una persona de tu mesa.' : 'Marca a una persona de cualquier mesa.') + '</p></header>' +
+    (lista.length ? '<form novalidate>' +
+      (lista.length > 8 ? '<input class="buscar" type="text" placeholder="Buscar por nombre" aria-label="Buscar por nombre">' : '') +
+      '<fieldset class="lista" aria-label="Compañeros">' + lista.map(function (p) {
+        return '<label class="opcion"><input type="radio" name="' + tipo + '" value="' + esc(p.id) + '"><span class="raya"></span><b>' + esc(p.nombre) + '</b>' + (esMesa ? '' : '<small>' + esc(p.mesa) + '</small>') + '</label>';
+      }).join('') + '</fieldset>' +
+      '<div class="campo"><label for="m-' + tipo + '">¿Por qué votas por esta persona?</label><textarea id="m-' + tipo + '" maxlength="' + s.motivoMax + '"></textarea>' +
+      '<div class="pie nota"><span>Se publicará con los resultados, sin tu nombre.</span><span class="cuenta"></span></div></div>' +
+      '<p class="error" role="alert"></p><div class="accion"><button class="principal">Emitir voto</button><span class="nota">Después de emitirlo no se puede cambiar.</span></div></form>'
+      : '<p class="sub">Todavía no hay más compañeros inscritos' + (esMesa ? ' en tu mesa' : '') + '. Vuelve cuando se hayan registrado.</p>');
+  var f = $('form', c); if (!f) return;
+  var ta = $('textarea', f), cu = $('.cuenta', f), bu = $('.buscar', f);
+  (ta.oninput = function () { cu.textContent = ta.value.length + '/' + s.motivoMax; })();
+  if (bu) {
+    bu.oninput = function () { f.querySelectorAll('.opcion').forEach(function (o) { o.hidden = plano(o.textContent).indexOf(plano(bu.value.trim())) < 0; }); };
+    bu.onkeydown = function (e) { if (e.key === 'Enter') e.preventDefault(); };
+  }
+  f.onchange = function () { $('.error', f).textContent = ''; };
+  f.onsubmit = function (ev) {
+    ev.preventDefault();
+    var sel = $('input[type=radio]:checked', f), e = $('.error', f);
+    if (!sel) { e.textContent = 'Marca a la persona por la que quieres votar.'; return; }
+    if (ta.value.trim().length < s.motivoMin) { e.textContent = 'Cuéntanos por qué votas por esta persona (mínimo ' + s.motivoMin + ' caracteres).'; ta.focus(); return; }
+    // Solo se repinta esta papeleta: la otra puede tener texto a medio escribir.
+    enviar(f, 'votar', { votacion: tipo, candidato: sel.value, motivo: ta.value }, function (r) {
+      sesion = r; pintarPapeleta(tipo);
+      if (esMesa) { var b = $('#votar .nota .enlace'); if (b) b.remove(); }
+    });
+  };
+}
+
+// ---------- Resultados ----------
+
+function pct(n, t) { return (t ? 100 * n / t : 0).toLocaleString('es-CL', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%'; }
+function votosTxt(n) { return n + (n === 1 ? ' voto' : ' votos'); }
+
+function cargarResultados() {
+  return api('obtenerResultados').then(function (r) {
+    var t = JSON.stringify(r);
+    if (t === ultimo) return;
+    ultimo = t; datosRes = r; pintarResultados();
+  }).catch(function (e) { if (!datosRes) $('#resultados').innerHTML = '<h1>No pudimos cargar los resultados</h1><p class="sub">' + esc(e.message) + '</p>'; });
+}
+
+function carrera(d, k, r) {
+  var total = d.candidatos.reduce(function (a, c) { return a + c.votos; }, 0);
+  var max = total ? d.candidatos[0].votos : 0;
+  var lideres = d.candidatos.filter(function (c) { return c.votos === max; }).length;
+  var esGen = k === 'g', cerrada = r.estado === 'Cerrada';
+  var sello = cerrada ? (lideres > 1 ? 'Empate' : 'Ganador/a') : (lideres > 1 ? 'Empate parcial' : 'Va ganando');
+  var h = '<div class="titulo-carrera"><h2>' + (esGen ? 'Mejor compañero de REDON' : 'Mesa ' + esc(d.nombre)) + '</h2><span>' + (r.visibles ? 'Participación ' + pct(d.emitidos, d.electores) + ', ' : '') + d.emitidos + ' de ' + d.electores + (r.visibles ? '' : ' personas') + '</span></div>';
+  if (!r.visibles) {
+    return h + '<p class="particip"><strong>' + pct(d.emitidos, d.electores) + '</strong> ya votó</p><span class="barra gana"><i style="width:' + (d.electores ? 100 * d.emitidos / d.electores : 0) + '%"></i></span>';
+  }
+  if (!total) return h + '<p class="vacio">Sin votos.</p>';
+  var resto = d.candidatos, desde = 0;
+  if (esGen) {
+    h += '<div class="punteros">' + d.candidatos.slice(0, 2).map(function (c, i) {
+      var g = c.votos === max;
+      return '<button type="button" class="puntero' + (g ? ' gana' : '') + '" data-m="g,' + i + '"><span class="pct">' + pct(c.votos, total) + '</span><span class="barra' + (g ? ' gana' : '') + '"><i style="width:' + (100 * c.votos / total) + '%"></i></span><span class="nom">' + esc(c.nombre) + '</span><span class="det">' + (c.mesa ? 'Mesa ' + esc(c.mesa) + ', ' : '') + votosTxt(c.votos) + '</span>' + (g ? '<span class="electo">' + sello + '</span>' : '') + '</button>';
+    }).join('') + '</div>';
+    resto = d.candidatos.slice(2); desde = 2;
+  }
+  return h + resto.map(function (c, i) {
+    var g = c.votos === max;
+    return '<button type="button" class="fila" data-m="' + k + ',' + (i + desde) + '"><span class="l"><b>' + esc(c.nombre) + '</b><span><strong>' + pct(c.votos, total) + '</strong><em>' + votosTxt(c.votos) + '</em></span></span><span class="barra' + (g ? ' gana' : '') + '"><i style="width:' + (100 * c.votos / total) + '%"></i></span>' + (g ? '<span class="electo">' + sello + '</span>' : '') + '</button>';
+  }).join('');
+}
+
+function pintarResultados() {
+  var r = datosRes, cerrada = r.estado === 'Cerrada';
+  var et = cerrada ? 'Votación cerrada' : r.estado === 'Abierta' ? 'Votación en curso' : 'Inscripción abierta';
+  var sub = r.visibles ? 'Toca un nombre para leer por qué votaron por esa persona.' : r.estado === 'Abierta' ? 'Los resultados se publican cuando cierre la votación. Mientras tanto, así va la participación.' : 'La votación todavía no comienza.';
+  $('#resultados').innerHTML = '<p class="estado' + (cerrada ? ' cerrada' : '') + '"><i></i>' + et + '</p><h1>' + (cerrada ? 'Resultados oficiales' : r.visibles ? 'Resultados parciales' : 'Participación') + '</h1><p class="sub">' + sub + '</p>' +
+    '<section class="general">' + carrera(r.general, 'g', r) + '</section><div class="carreras">' + r.mesas.map(function (m, i) { return '<section class="carrera">' + carrera(m, i, r) + '</section>'; }).join('') + '</div>';
+}
+
+$('#resultados').onclick = function (ev) {
+  var b = ev.target.closest('[data-m]'); if (!b) return;
+  var k = b.dataset.m.split(','), d = k[0] === 'g' ? datosRes.general : datosRes.mesas[k[0]], c = d.candidatos[k[1]], q = $('#motivos');
+  q.innerHTML = '<h2 id="motivos-t" tabindex="-1" autofocus>Por qué votaron por ' + esc(c.nombre) + '</h2><ul>' + c.motivos.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ul><button class="principal" type="button">Cerrar</button>';
+  $('button', q).onclick = function () { q.close(); };
+  q.showModal(); q.scrollTop = 0;
+};
+$('#motivos').onclick = function (e) { if (e.target === this) this.close(); };
+
+// ---------- Organizar ----------
+
+var AYUDA = { 'Inscripción': 'La gente se registra. Todavía no se puede votar.', 'Abierta': 'Ya se puede votar.', 'Cerrada': 'Nadie puede votar y todos ven los resultados.' };
+function hacer(d) {
+  return api('organizar', d).then(function (r) { org = r; pintarOrg(); }, function (e) {
+    if (!org) $('#organizar').innerHTML = '<h1>Organizar</h1><p class="sub">' + esc(e.message) + '</p>'; else $('#org-error').textContent = e.message;
+  });
+}
+function pintarOrg() {
+  var c = $('#organizar');
+  if (!$('#org-estado', c)) {
+    c.innerHTML = '<h1>Organizar</h1><div id="org-estado"></div><p class="error" id="org-error" role="alert"></p><section class="bloque"><h2 id="org-t"></h2><p class="sub">Revisa que estén todos antes de abrir la votación.</p><div id="org-lista"></div></section>' +
+      '<section class="bloque"><h2>Agregar a alguien</h2><p class="sub">Para quien no tiene el teléfono a mano: podrá recibir votos.</p><form novalidate><div class="campo"><label for="a-correo">Correo</label><input type="text" inputmode="email" id="a-correo" autocapitalize="none" autocomplete="off"></div><div class="campo"><label for="a-nombre">Nombre y apellido</label><input type="text" id="a-nombre" autocomplete="off" maxlength="60"></div><fieldset class="campo"><legend>Mesa</legend><div class="mesas">' +
+      org.mesas.map(function (m) { return '<label><input type="radio" name="a-mesa" value="' + esc(m) + '"><span>Mesa ' + esc(m) + '</span></label>'; }).join('') + '</div></fieldset><p class="error" role="alert"></p><div class="accion"><button class="principal">Agregar</button></div></form></section>' +
+      '<section class="bloque"><h2>Empezar de nuevo</h2><p class="sub">Borra todos los votos y permite votar otra vez. La lista de personas se mantiene.</p><div class="accion"><button type="button" class="segundo" data-a="borrar_votos">Borrar todos los votos</button></div></section>';
+    var f = $('form', c);
+    f.onsubmit = function (ev) {
+      ev.preventDefault();
+      var m = $('input[name=a-mesa]:checked', f), b = $('.principal', f);
+      enviar(f, 'organizar', { accion: 'agregar', correo: $('#a-correo').value, nombre: $('#a-nombre').value, mesa: m ? m.value : '' }, function (r) { org = r; f.reset(); b.disabled = false; b.textContent = 'Agregar'; pintarOrg(); });
+    };
+  }
+  $('#org-error').textContent = '';
+  $('#org-estado').innerHTML = '<div class="etapas" role="group" aria-label="Etapa">' + org.etapas.map(function (e) { return '<button type="button" data-a="estado" data-v="' + e + '" aria-pressed="' + (e === org.estado) + '">' + e + '</button>'; }).join('') + '</div><p class="sub">' + AYUDA[org.estado] + '</p><div class="accion"><button type="button" class="segundo" data-a="en_vivo" data-v="' + (org.enVivo === 'Sí' ? 'No' : 'Sí') + '">' + (org.enVivo === 'Sí' ? 'Ocultar resultados hasta el cierre' : 'Mostrar resultados en vivo') + '</button></div>';
+  $('#org-t').textContent = org.personas.length + (org.personas.length === 1 ? ' persona inscrita' : ' personas inscritas');
+  $('#org-lista').innerHTML = org.mesas.map(function (m) {
+    var l = org.personas.filter(function (p) { return p.mesa === m; });
+    return '<h3 style="margin-top:28px">Mesa ' + esc(m) + ' (' + l.length + ')</h3>' + l.map(function (p) {
+      return '<div class="persona"><p><strong>' + esc(p.nombre) + '</strong></p><p class="nota">' + esc(p.id) + ', ' + (p.dentro ? p.votos + ' de 2 votos emitidos' : 'aún no entra') + '</p><button type="button" class="enlace" data-a="quitar" data-id="' + esc(p.id) + '">Quitar</button></div>';
+    }).join('');
+  }).join('');
+}
+$('#organizar').onclick = function (ev) {
+  var b = ev.target.closest('[data-a]'); if (!b) return;
+  var a = b.dataset.a, q = { borrar_votos: '¿Borrar todos los votos? No se puede deshacer.', quitar: '¿Quitar a esta persona de la lista?' }[a];
+  if (a === 'estado' && b.dataset.v === 'Cerrada') q = '¿Cerrar la votación y publicar los resultados?';
+  if (q && !confirm(q)) return;
+  hacer({ accion: a, valor: b.dataset.v, id: b.dataset.id }).then(function () { sesion = null; iniciar(); });
+};
+
+ver('votar');
+</script>
+</body>
+</html>
+`;
