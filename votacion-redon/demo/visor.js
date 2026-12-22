@@ -2,6 +2,8 @@
 // Visor con votos recibidos por correo. votos.json: [{ mesa, votoMesa, motivoMesa, votoGeneral, mesaGeneral, motivoGeneral }]
 // Cada elemento es una persona, ya sin su correo. Un voto ausente se deja vacío.
 const fs = require('fs'), path = require('path');
+// Tercer argumento opcional: Mesa=Nombre, quién gana un empate por decisión de quien organiza. No agrega votos.
+const desempates = Object.fromEntries(process.argv.slice(4).map(x => x.split('=')));
 const MESAS = ['Iansa', 'Kunstmann', 'Gato', 'Orwell'];
 const votos = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const contar = (nombre, electores, quien, motivo, mesa) => {
@@ -15,7 +17,7 @@ const contar = (nombre, electores, quien, motivo, mesa) => {
   return { nombre, electores: electores.length, emitidos: electores.filter(v => v[quien]).length, candidatos: Object.values(por).sort((a, b) => b.votos - a.votos || a.nombre.localeCompare(b.nombre, 'es')) };
 };
 const r = { estado: 'Cerrada', visibles: true, general: contar('General', votos, 'votoGeneral', 'motivoGeneral', v => v.mesaGeneral),
-  mesas: MESAS.map(m => contar(m, votos.filter(v => v.mesa === m), 'votoMesa', 'motivoMesa', () => m)) };
+  mesas: MESAS.map(m => Object.assign({ desempate: desempates[m] }, contar(m, votos.filter(v => v.mesa === m), 'votoMesa', 'motivoMesa', () => m))) };
 const stub = `<script>var RESULTADOS=${JSON.stringify(r).replace(/</g, '\\u003c')};
 window.google={script:{run:(function e(si){return new Proxy({},{get:function(_,k){return k==='withSuccessHandler'?e:k==='withFailureHandler'?function(){return e(si)}:function(){setTimeout(function(){si({ok:true,datos:RESULTADOS})})}}})})()}};</script>`;
 // Con votos por correo no hay padrón: se informa la cantidad de votos y no un % de participación.

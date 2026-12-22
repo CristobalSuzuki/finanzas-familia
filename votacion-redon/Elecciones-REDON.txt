@@ -468,7 +468,7 @@ function carrera(d, k, r) {
   }
   return h + resto.map(function (c, i) {
     var g = c.votos === max;
-    return '<button type="button" class="fila" data-m="' + k + ',' + (i + desde) + '"><span class="l"><b>' + esc(c.nombre) + '</b><span><strong>' + pct(c.votos, total) + '</strong><em>' + votosTxt(c.votos) + '</em></span></span><span class="barra' + (g ? ' gana' : '') + '"><i style="width:' + (100 * c.votos / total) + '%"></i></span>' + (g ? '<span class="electo">' + sello + '</span>' : '') + '</button>';
+    return '<button type="button" class="fila" data-m="' + k + ',' + (i + desde) + '"><span class="l"><b>' + esc(c.nombre) + '</b><span><strong>' + pct(c.votos, total) + '</strong><em>' + votosTxt(c.votos) + '</em></span></span><span class="barra' + (g ? ' gana' : '') + '"><i style="width:' + (100 * c.votos / total) + '%"></i></span>' + (d.desempate ? (c.nombre === d.desempate ? '<span class="electo">Ganador/a por desempate de la organización</span>' : '') : g ? '<span class="electo">' + sello + '</span>' : '') + '</button>';
   }).join('');
 }
 
